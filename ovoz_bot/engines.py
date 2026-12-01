@@ -103,6 +103,10 @@ class TooLong(Exception):
         self.seconds = seconds
 
 
+class RemoteDown(Exception):
+    """Uzoqdagi STT serveri (uy kompyuteri) javob bermadi."""
+
+
 class STTEngine:
     def __init__(self):
         self._pipe = None
@@ -158,11 +162,29 @@ class STTEngine:
 
         params = {"max_seconds": int(max_seconds)} if max_seconds is not None else {}
         with open(path, "rb") as f:
-            r = httpx.post(f"{config.stt_api_url}/transcribe", content=f.read(), params=params, timeout=600,
-                           headers={"Authorization": f"Bearer {config.stt_api_key}",
-                                    "Content-Type": "application/octet-stream"})
+            body = f.read()
+        timeout = httpx.Timeout(connect=15, write=60, read=300, pool=15)
+        for attempt in (1, 2):
+            try:
+                r = httpx.post(f"{config.stt_api_url}/transcribe", content=body, params=params, timeout=timeout,
+                               headers={"Authorization": f"Bearer {config.stt_api_key}",
+                                        "Content-Type": "application/octet-stream"})
+            except httpx.TransportError as e:
+                log.warning("Uzoqdagi STT bilan aloqa yo'q (%s-urinish): %s", attempt, e)
+                if attempt == 2:
+                    raise RemoteDown(str(e)) from e
+                continue
+            # 502/503/530 — tunnel yoki kompyuter o'chiq: tez qaytadi, bir marta qayta urinamiz.
+            # 524 — server 100 s ichida javob bermadi: qayta yuborish uni yana band qiladi, shuning uchun yo'q.
+            if r.status_code in (502, 503, 530) and attempt == 1:
+                log.warning("Uzoqdagi STT %s qaytardi, qayta urinilmoqda", r.status_code)
+                continue
+            break
         if r.status_code == 413 and r.headers.get("content-type", "").startswith("application/json"):
             raise TooLong(float(r.json().get("seconds") or 0))
+        if r.status_code in (502, 503, 504, 520, 521, 522, 523, 524, 530):
+            log.warning("Uzoqdagi STT ishlamadi: HTTP %s", r.status_code)
+            raise RemoteDown(f"HTTP {r.status_code}")
         r.raise_for_status()
         data = r.json()
         return data["text"].strip(), float(data["seconds"])

@@ -22,7 +22,7 @@ from . import keyboards as kb
 from . import limits
 from .config import config
 from .db import Database
-from .engines import FORMATS, PACES, STYLE_BY_KEY, VOICES, Engines, TooLong
+from .engines import FORMATS, PACES, STYLE_BY_KEY, VOICES, Engines, RemoteDown, TooLong
 from .translit import SCRIPTS, to_script
 
 log = logging.getLogger(__name__)
@@ -278,6 +278,9 @@ async def on_audio(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     text, seconds = await asyncio.to_thread(stt.transcribe, path, allowed)
                 else:
                     text, seconds = await eng(ctx).run(stt.transcribe, path, allowed)
+    except RemoteDown:
+        await msg.reply_text("⚠️ Ovozni tanish serveri hozir ishlamayapti. Birozdan so'ng qayta yuboring.")
+        return
     except TooLong as e:  # Telegram uzunlikni aytmagan fayl — dekodlagandan keyin aniqlandi
         await deny(update, await limits.stt_too_long(db(ctx), uid, e.seconds) or "📝 Audio juda uzun.")
         return
