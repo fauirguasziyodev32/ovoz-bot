@@ -1,0 +1,10 @@
+# Python 3.10+ (sinalgan: 3.14). Tizimda ffmpeg bo'lishi shart:  brew install ffmpeg | apt install ffmpeg
+python-telegram-bot==22.8
+python-dotenv>=1.0
+
+# TTS: matn -> ovoz (Gapiring, ochiq, CC BY 4.0)
+gapiring==0.2.0
+
+# STT: ovoz -> matn (rubaiSTT v2, Apache 2.0)
+transformers==5.24.1
+torch==2.15.0

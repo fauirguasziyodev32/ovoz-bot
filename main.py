@@ -1,0 +1,90 @@
+"""O'zbekcha ovozli Telegram bot — ishga tushirish nuqtasi.
+
+    python main.py
+
+WEBHOOK_URL (yoki Render avtomatik beradigan RENDER_EXTERNAL_URL) bo'lsa — webhook rejimi, aks holda polling.
+"""
+
+import hashlib
+import logging
+import sys
+from logging.handlers import RotatingFileHandler
+
+from telegram import BotCommand, BotCommandScopeChat, Update
+from telegram.ext import Application
+
+from ovoz_bot import admin, handlers
+from ovoz_bot.config import config
+from ovoz_bot.db import Database
+
+
+def setup_logging() -> None:
+    config.log_path.parent.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file = RotatingFileHandler(config.log_path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    file.setFormatter(fmt)
+    console = logging.StreamHandler()
+    console.setFormatter(fmt)
+    logging.basicConfig(level=logging.INFO, handlers=[file, console])
+    for noisy in ("httpx", "httpx2", "httpcore", "httpcore2", "huggingface_hub", "telegram.ext.Updater"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+async def post_init(app: Application) -> None:
+    await app.bot.set_my_commands([
+        BotCommand("start", "Boshlash"),
+        BotCommand("settings", "Ovoz, uslub, tezlik"),
+        BotCommand("stats", "Mening statistikam"),
+        BotCommand("help", "Yordam"),
+    ])
+    for admin_id in config.admin_ids:
+        try:
+            await app.bot.set_my_commands([
+                BotCommand("start", "Boshlash"), BotCommand("settings", "Sozlamalar"),
+                BotCommand("stats", "Statistikam"), BotCommand("admin", "Admin panel"),
+                BotCommand("user", "Foydalanuvchi ma'lumoti"), BotCommand("ban", "Cheklash"),
+                BotCommand("unban", "Cheklovni olish"), BotCommand("vip", "Limitsiz qilish"),
+                BotCommand("unvip", "VIP ni olish"), BotCommand("help", "Yordam"),
+            ], scope=BotCommandScopeChat(admin_id))
+        except Exception:  # noqa: BLE001 — admin botga hali /start bosmagan bo'lishi mumkin
+            logging.getLogger(__name__).warning("Admin %s uchun buyruqlar o'rnatilmadi", admin_id)
+    app.bot_data["engines"].start_stt()  # STT orqa fonda yuklanadi, bot shu vaqtda TTS bilan ishlayveradi
+    me = await app.bot.get_me()
+    logging.getLogger(__name__).info("Bot ishga tushdi: @%s", me.username)
+
+
+def main() -> None:
+    setup_logging()
+    log = logging.getLogger("main")
+    if not config.bot_token:
+        sys.exit("BOT_TOKEN topilmadi. .env.example faylidan nusxa olib, .env yarating.")
+    if not config.admin_ids:
+        log.warning("ADMIN_IDS bo'sh — admin panel ishlamaydi")
+
+    from ovoz_bot.engines import Engines
+
+    # concurrent_updates: bir foydalanuvchining uzun so'rovi boshqalarni kuttirib qo'ymaydi
+    app = Application.builder().token(config.bot_token).concurrent_updates(True).post_init(post_init).build()
+    app.bot_data["db"] = Database(config.db_path)
+    app.bot_data["engines"] = Engines()
+
+    admin.register(app)
+    handlers.register(app)
+
+    if config.webhook_url:
+        # Webhook: Telegram xabarlarni o'zi shu manzilga yuboradi. Render'ning bepul Web Service'i uxlab qolsa,
+        # kelgan xabar uni uyg'otadi. Yo'l va maxfiy kalit tokendan olinadi — begonalar soxta xabar yubora olmaydi.
+        secret = hashlib.sha256(config.bot_token.encode()).hexdigest()[:40]
+        url = f"{config.webhook_url.rstrip('/')}/tg/{secret}"
+        log.info("Webhook rejimi: port %s, %s/tg/…", config.port, config.webhook_url.rstrip("/"))
+        # drop_pending_updates=False: server uxlab yotganda kelgan xabarlar yo'qolmasin
+        app.run_webhook(listen="0.0.0.0", port=config.port, url_path=f"tg/{secret}", webhook_url=url,
+                        secret_token=secret, allowed_updates=Update.ALL_TYPES, drop_pending_updates=False)
+    else:
+        log.info("Polling boshlandi. To'xtatish: Ctrl+C")
+        # drop_pending_updates: bot o'chiq paytda yig'ilgan eski xabarlarga javob bermaydi
+        app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()

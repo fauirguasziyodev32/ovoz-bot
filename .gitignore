@@ -1,0 +1,27 @@
+# maxfiy
+.env
+
+# muhit va kesh
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# bot ma'lumotlari (baza, loglar)
+data/
+
+# audio va shaxsiy ovoz namunalari
+*.wav
+*.mp3
+*.ogg
+voices/
+
+# eski sinov fayllari va boshqa repo
+test.py
+bot.py
+training/
+
+.DS_Store
+
+# alohida repo
+stt-ovoz/

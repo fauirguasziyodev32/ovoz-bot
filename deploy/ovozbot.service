@@ -1,0 +1,47 @@
+# Linux server uchun systemd xizmati (faqat TTS rejimi uchun sozlangan).
+# O'rnatish: sudo bash deploy/install_server.sh
+# Holat:     systemctl status ovozbot
+# Loglar:    journalctl -u ovozbot -f   (yoki /opt/ovozbot/data/bot.log)
+
+[Unit]
+Description=O'zbekcha ovozli Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ovozbot
+Group=ovozbot
+WorkingDirectory=/opt/ovozbot/app
+Environment=HOME=/opt/ovozbot
+Environment=HF_HOME=/opt/ovozbot/.cache/huggingface
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/ovozbot/venv/bin/python main.py
+Restart=always
+RestartSec=10
+
+# Resurs chegaralari: serverdagi boshqa xizmatlar (sayt, baza) doim joy topadi.
+# STT yoqilsa MemoryMax ni 5G gacha oshiring.
+CPUQuota=200%
+MemoryMax=1G
+MemoryHigh=800M
+Nice=10
+IOSchedulingClass=idle
+TasksMax=128
+
+# Xavfsizlik: bot faqat o'z papkasiga yoza oladi
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/opt/ovozbot/app/data /opt/ovozbot/.cache
+
+[Install]
+WantedBy=multi-user.target
