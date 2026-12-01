@@ -1,6 +1,7 @@
-"""Foydalanuvchilar va statistika uchun SQLite baza."""
+"""Foydalanuvchilar va statistika uchun baza: SQLite fayl yoki Postgres (Neon)."""
 
 import asyncio
+import re
 import sqlite3
 import threading
 from datetime import date, datetime
@@ -41,8 +42,32 @@ MIGRATIONS = {
 }
 
 
+# Postgres (Neon) uchun: Telegram ID lari 32 bitga sig'maydi — BIGINT
+PG_SCHEMA = (SCHEMA.replace("id          INTEGER PRIMARY KEY", "id          BIGINT PRIMARY KEY")
+             .replace("user_id   INTEGER NOT NULL", "user_id   BIGINT NOT NULL")
+             .replace("REAL    NOT NULL DEFAULT 0", "DOUBLE PRECISION NOT NULL DEFAULT 0")
+             .replace("-- 'tts' | 'stt'", ""))
+PG_MIGRATIONS = [sql.replace("ADD COLUMN", "ADD COLUMN IF NOT EXISTS") for sql in MIGRATIONS.values()]
+# Postgres'da jadvallar "ovoz_" bilan boshlanadi — bitta bazada boshqa loyihalarning "users" jadvali bilan to'qnashmaydi
+_PG_TABLES = re.compile(r"\b(users|usage)\b")
+
+
+def _pg_sql(sql: str) -> str:
+    return _PG_TABLES.sub(r"ovoz_\1", sql).replace("?", "%s")
+
+
 class Database:
-    def __init__(self, path: Path):
+    """SQLite (standart) yoki Postgres (`url` berilsa, masalan Neon) — so'rovlar ikkalasida bir xil."""
+
+    def __init__(self, path: Path, url: str = ""):
+        self._lock = threading.Lock()
+        self._url = url
+        self.kind = "postgres" if url else "sqlite"
+        if url:
+            self._connect_pg()
+            for stmt in [s for s in PG_SCHEMA.split(";") if s.strip()] + PG_MIGRATIONS:
+                self._conn.execute(_pg_sql(stmt))
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -53,11 +78,30 @@ class Database:
             if col not in cols:
                 self._conn.execute(sql)
         self._conn.commit()
-        self._lock = threading.Lock()
+
+    def _connect_pg(self) -> None:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        # prepare_threshold=None: Neon'ning pooler (pgbouncer) ulanishlarida tayyorlangan so'rovlar ishlamaydi
+        self._conn = psycopg.connect(self._url, autocommit=True, row_factory=dict_row, connect_timeout=15,
+                                     prepare_threshold=None)
 
     # --- ichki yordamchilar ---
-    def _exec(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+    def _exec(self, sql: str, args: tuple = ()) -> list:
         with self._lock:
+            if self.kind == "postgres":
+                import psycopg
+
+                sql = _pg_sql(sql)
+                for attempt in (1, 2):  # Neon bo'sh turganda ulanishni uzadi — bir marta qayta ulanamiz
+                    try:
+                        cur = self._conn.execute(sql, args)
+                        return cur.fetchall() if cur.description else []
+                    except psycopg.OperationalError:
+                        if attempt == 2:
+                            raise
+                        self._connect_pg()
             cur = self._conn.execute(sql, args)
             rows = cur.fetchall()
             self._conn.commit()
@@ -110,8 +154,8 @@ class Database:
     async def add_usage(self, uid: int, kind: str, chars: int = 0, seconds: float = 0) -> None:
         await self._run(
             """INSERT INTO usage (user_id, day, kind, count, chars, seconds) VALUES (?,?,?,1,?,?)
-               ON CONFLICT(user_id, day, kind) DO UPDATE SET count=count+1,
-               chars=chars+excluded.chars, seconds=seconds+excluded.seconds""",
+               ON CONFLICT(user_id, day, kind) DO UPDATE SET count=usage.count+1,
+               chars=usage.chars+excluded.chars, seconds=usage.seconds+excluded.seconds""",
             (uid, date.today().isoformat(), kind, chars, seconds),
         )
 

@@ -25,7 +25,7 @@ RUN apt-get update \
 WORKDIR /app
 
 # Faqat TTS uchun paketlar (torch/transformers o'rnatilmaydi — image yengil qoladi)
-RUN pip install "python-telegram-bot[webhooks]==22.8" "python-dotenv>=1.0" "gapiring==0.2.0"
+RUN pip install "python-telegram-bot==22.8" "python-dotenv>=1.0" "gapiring==0.2.0" "starlette>=0.40" "uvicorn>=0.30" "psycopg[binary]>=3.2"
 
 # Modelni image yig'ilayotganda yuklab qo'yamiz (~117 MB)
 RUN python -c "from gapiring import Gapiring; Gapiring('edge')"

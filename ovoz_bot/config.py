@@ -33,8 +33,14 @@ class Config:
 
     tts_model: str = os.getenv("TTS_MODEL", "edge")  # edge | large | nano
     tts_threads: int = int(os.getenv("TTS_THREADS", "4"))
-    stt_enabled: bool = _bool("STT_ENABLED", True)
+    # Uzoqdagi STT: ovoz shu API'ga yuboriladi (masalan uydagi kompyuter). Berilsa STT avtomatik yoqiladi.
+    stt_api_url: str = os.getenv("STT_API_URL", "").strip().rstrip("/")
+    stt_api_key: str = os.getenv("STT_API_KEY", "").strip()
+    stt_enabled: bool = _bool("STT_ENABLED", True) or bool(os.getenv("STT_API_URL", "").strip())
     stt_model: str = os.getenv("STT_MODEL", "islomov/rubaistt_v2_medium")
+
+    # Postgres (masalan Neon): berilsa baza shu yerda, aks holda SQLite fayl
+    database_url: str = os.getenv("DATABASE_URL", "").strip()
 
     max_text_chars: int = int(os.getenv("MAX_TEXT_CHARS", "3000"))  # bitta xabar uchun
     max_file_chars: int = int(os.getenv("MAX_FILE_CHARS", "20000"))  # .txt fayl uchun

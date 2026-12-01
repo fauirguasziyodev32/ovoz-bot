@@ -274,7 +274,10 @@ async def on_audio(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 path = str(Path(tmp) / "in")
                 await (await media.get_file()).download_to_drive(path)
-                text, seconds = await eng(ctx).run(stt.transcribe, path, allowed)
+                if config.stt_api_url:  # uzoqdagi STT — mahalliy navbatni (TTS) band qilmaydi
+                    text, seconds = await asyncio.to_thread(stt.transcribe, path, allowed)
+                else:
+                    text, seconds = await eng(ctx).run(stt.transcribe, path, allowed)
     except TooLong as e:  # Telegram uzunlikni aytmagan fayl — dekodlagandan keyin aniqlandi
         await deny(update, await limits.stt_too_long(db(ctx), uid, e.seconds) or "📝 Audio juda uzun.")
         return

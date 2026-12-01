@@ -68,8 +68,8 @@ async def on_admin_callback(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         rows = await db(ctx).export_users()
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(rows[0].keys() if rows else ["id"])
-        w.writerows(tuple(r) for r in rows)
+        w.writerow(list(rows[0].keys()) if rows else ["id"])
+        w.writerows([r[k] for k in r.keys()] for r in rows)  # SQLite Row va Postgres dict uchun bir xil
         await q.message.reply_document(InputFile(io.BytesIO(buf.getvalue().encode("utf-8-sig")),
                                                  filename="foydalanuvchilar.csv"))
     elif action == "broadcast":

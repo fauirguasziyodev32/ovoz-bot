@@ -111,6 +111,17 @@ class STTEngine:
         self.error: str | None = None
 
     def load(self) -> None:
+        if config.stt_api_url:  # uzoqdagi STT: modelni yuklash shart emas, faqat ulanishni tekshiramiz
+            self.ready.set()
+            try:
+                import httpx
+
+                r = httpx.get(f"{config.stt_api_url}/health", timeout=20,
+                              headers={"Authorization": f"Bearer {config.stt_api_key}"})
+                log.info("Uzoqdagi STT: %s → %s", config.stt_api_url, r.status_code)
+            except Exception as e:  # noqa: BLE001 — uy kompyuteri vaqtincha o'chiq bo'lishi mumkin
+                log.warning("Uzoqdagi STT hozir javob bermayapti: %s", e)
+            return
         try:
             import torch
             from transformers import pipeline
@@ -127,6 +138,8 @@ class STTEngine:
 
     def transcribe(self, path: str, max_seconds: float | None = None) -> tuple[str, float]:
         """Audio fayl → (matn, davomiyligi soniyada). max_seconds dan uzun bo'lsa TooLong."""
+        if config.stt_api_url:
+            return self._transcribe_remote(path, max_seconds)
         raw = _ffmpeg(["-i", path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
         audio = np.frombuffer(raw, np.float32)
         seconds = len(audio) / 16000
@@ -138,6 +151,21 @@ class STTEngine:
             out = self._pipe({"raw": audio, "sampling_rate": 16000},
                              generate_kwargs={"language": "uz", "task": "transcribe"})
         return out["text"].strip(), seconds
+
+    def _transcribe_remote(self, path: str, max_seconds: float | None) -> tuple[str, float]:
+        """Audioni uzoqdagi STT API'ga (stt_server.py) yuboradi."""
+        import httpx
+
+        params = {"max_seconds": int(max_seconds)} if max_seconds is not None else {}
+        with open(path, "rb") as f:
+            r = httpx.post(f"{config.stt_api_url}/transcribe", content=f.read(), params=params, timeout=600,
+                           headers={"Authorization": f"Bearer {config.stt_api_key}",
+                                    "Content-Type": "application/octet-stream"})
+        if r.status_code == 413 and r.headers.get("content-type", "").startswith("application/json"):
+            raise TooLong(float(r.json().get("seconds") or 0))
+        r.raise_for_status()
+        data = r.json()
+        return data["text"].strip(), float(data["seconds"])
 
 
 class Engines:

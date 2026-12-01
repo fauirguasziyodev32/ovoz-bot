@@ -1,0 +1,18 @@
+[Unit]
+Description=Ovoz STT API (bot ovozli xabarlarini matnga aylantiradi)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/ovoz-stt
+EnvironmentFile=%h/ovoz-stt/.env
+Environment=HF_HUB_DISABLE_XET=1
+ExecStart=%h/ovoz-stt/venv/bin/uvicorn stt_server:app --host 127.0.0.1 --port 8790 --workers 1 --no-access-log
+Restart=always
+RestartSec=5
+Nice=5
+# dublaj bilan birga ishlasa ham kompyuter qotib qolmasin
+CPUQuota=600%
+MemoryMax=4G
+
+[Install]
+WantedBy=default.target

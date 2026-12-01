@@ -76,13 +76,20 @@ Repo ochiq bo'lgani uchun Render'ga GitHub ulanishi ham, token ham kerak emas �
 
 1. **Render → New → Web Service → Public Git Repository** — shu repo manzilini kiriting.
 2. **Language:** Docker (avtomatik aniqlanadi), **Branch:** `main`, **Instance:** **Free**.
-3. **Environment Variables:** `BOT_TOKEN` (@BotFather), `ADMIN_IDS` (Telegram ID'ingiz).
+3. **Environment Variables:** `BOT_TOKEN` (@BotFather), `ADMIN_IDS` (Telegram ID'ingiz), `DATABASE_URL` (Neon —
+   foydalanuvchilar saqlanib qolishi uchun), ixtiyoriy `STT_API_URL` + `STT_API_KEY` (uydagi STT, pastga qarang).
    Qolganlari image'da: `STT_ENABLED=false`, `TTS_MODEL=edge`; `RENDER_EXTERNAL_URL` va `PORT` ni Render o'zi beradi.
 4. **Deploy Web Service.** Loglarda `Webhook rejimi…` va `Bot ishga tushdi: @…` chiqadi.
 
 Har push'dan keyin avtomatik yangilash: Render → xizmat → **Settings → Deploy Hook** URL'ini GitHub repo'da
 **Settings → Secrets and variables → Actions** ga `RENDER_DEPLOY_HOOK` nomi bilan qo'shing
 (`.github/workflows/docker.yml` uni chaqiradi). Yoki Render'da **Manual Deploy** tugmasini bosing.
+
+Tekshirish: `https://<xizmat>.onrender.com/healthz` → `{"ok": true, "db": "postgres", "stt": "remote", ...}`
+
+**Uydagi kompyuterda STT:** bepul serverda STT modeli sig'maydi. Uni uydagi kompyuterda `stt_server.py`
+(`ovoz` paketi, FastAPI) bilan ishga tushirib, Cloudflare Tunnel orqali chiqaring va bot'ga `STT_API_URL`,
+`STT_API_KEY` bering — bot ovozli xabarlarni o'sha yerga yuboradi.
 
 Muhim:
 

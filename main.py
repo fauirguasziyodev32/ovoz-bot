@@ -5,9 +5,11 @@
 WEBHOOK_URL (yoki Render avtomatik beradigan RENDER_EXTERNAL_URL) bo'lsa — webhook rejimi, aks holda polling.
 """
 
+import asyncio
 import hashlib
 import logging
 import sys
+from urllib.parse import urlsplit
 from logging.handlers import RotatingFileHandler
 
 from telegram import BotCommand, BotCommandScopeChat, Update
@@ -53,6 +55,50 @@ async def post_init(app: Application) -> None:
     logging.getLogger(__name__).info("Bot ishga tushdi: @%s", me.username)
 
 
+async def run_webhook(app: Application) -> None:
+    """Webhook rejimi: Telegram xabarlarni o'zi yuboradi (Render'ning bepul Web Service'i uxlab qolsa, kelgan xabar
+    uni uyg'otadi). Yo'l va maxfiy kalit tokendan olinadi — begonalar soxta xabar yubora olmaydi.
+    Qo'shimcha: GET /healthz (va /) — xizmat tirikligini tekshirish uchun."""
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse, Response
+    from starlette.routing import Route
+
+    log = logging.getLogger("main")
+    parts = urlsplit(config.webhook_url if "://" in config.webhook_url else "https://" + config.webhook_url)
+    base = f"{parts.scheme}://{parts.netloc}"  # WEBHOOK_URL da qo'shimcha yo'l bo'lsa ham faqat domen olinadi
+    secret = hashlib.sha256(config.bot_token.encode()).hexdigest()[:40]
+    path = f"/tg/{secret}"
+
+    async def telegram(request: Request) -> Response:
+        if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
+            return Response(status_code=403)
+        await app.update_queue.put(Update.de_json(await request.json(), app.bot))
+        return Response()
+
+    async def healthz(_: Request) -> JSONResponse:
+        engines = app.bot_data["engines"]
+        return JSONResponse({"ok": True, "db": app.bot_data["db"].kind,
+                             "stt": "remote" if config.stt_api_url else ("on" if config.stt_enabled else "off"),
+                             "queue": engines.waiting})
+
+    web = Starlette(routes=[Route(path, telegram, methods=["POST"]),
+                            Route("/healthz", healthz, methods=["GET", "HEAD"]),
+                            Route("/", healthz, methods=["GET", "HEAD"])])
+    server = uvicorn.Server(uvicorn.Config(web, host="0.0.0.0", port=config.port, log_level="warning"))
+
+    async with app:  # initialize + shutdown
+        await post_init(app)
+        # drop_pending_updates=False: server uxlab yotganda kelgan xabarlar yo'qolmasin
+        await app.bot.set_webhook(f"{base}{path}", secret_token=secret, allowed_updates=Update.ALL_TYPES,
+                                  drop_pending_updates=False)
+        log.info("Webhook rejimi: port %s, %s/tg/…  (/healthz ham bor)", config.port, base)
+        await app.start()
+        await server.serve()
+        await app.stop()
+
+
 def main() -> None:
     setup_logging()
     log = logging.getLogger("main")
@@ -65,21 +111,15 @@ def main() -> None:
 
     # concurrent_updates: bir foydalanuvchining uzun so'rovi boshqalarni kuttirib qo'ymaydi
     app = Application.builder().token(config.bot_token).concurrent_updates(True).post_init(post_init).build()
-    app.bot_data["db"] = Database(config.db_path)
+    app.bot_data["db"] = Database(config.db_path, config.database_url)
+    log.info("Baza: %s", app.bot_data["db"].kind)
     app.bot_data["engines"] = Engines()
 
     admin.register(app)
     handlers.register(app)
 
     if config.webhook_url:
-        # Webhook: Telegram xabarlarni o'zi shu manzilga yuboradi. Render'ning bepul Web Service'i uxlab qolsa,
-        # kelgan xabar uni uyg'otadi. Yo'l va maxfiy kalit tokendan olinadi — begonalar soxta xabar yubora olmaydi.
-        secret = hashlib.sha256(config.bot_token.encode()).hexdigest()[:40]
-        url = f"{config.webhook_url.rstrip('/')}/tg/{secret}"
-        log.info("Webhook rejimi: port %s, %s/tg/…", config.port, config.webhook_url.rstrip("/"))
-        # drop_pending_updates=False: server uxlab yotganda kelgan xabarlar yo'qolmasin
-        app.run_webhook(listen="0.0.0.0", port=config.port, url_path=f"tg/{secret}", webhook_url=url,
-                        secret_token=secret, allowed_updates=Update.ALL_TYPES, drop_pending_updates=False)
+        asyncio.run(run_webhook(app))
     else:
         log.info("Polling boshlandi. To'xtatish: Ctrl+C")
         # drop_pending_updates: bot o'chiq paytda yig'ilgan eski xabarlarga javob bermaydi
