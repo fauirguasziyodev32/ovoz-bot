@@ -88,7 +88,19 @@ async def run_webhook(app: Application) -> None:
                             Route("/", healthz, methods=["GET", "HEAD"])])
     server = uvicorn.Server(uvicorn.Config(web, host="0.0.0.0", port=config.port, log_level="warning"))
 
-    async with app:  # initialize + shutdown
+    # Ishga tushishda Telegram'ga ulanish ba'zan uziladi (Render tarmog'i) — darrov yiqilmay, qayta urinamiz
+    from telegram.error import NetworkError, TimedOut
+    for attempt in range(1, 9):
+        try:
+            await app.initialize()
+            break
+        except (NetworkError, TimedOut) as e:
+            if attempt == 8:
+                raise
+            log.warning("Telegram'ga ulanib bo'lmadi (%s), %s-urinish %s s dan keyin", e, attempt + 1, 2 * attempt)
+            await asyncio.sleep(2 * attempt)
+
+    async with app:  # initialize (allaqachon bajarilgan bo'lsa o'tkazib yuboriladi) + shutdown
         await post_init(app)
         # drop_pending_updates=False: server uxlab yotganda kelgan xabarlar yo'qolmasin
         await app.bot.set_webhook(f"{base}{path}", secret_token=secret, allowed_updates=Update.ALL_TYPES,
