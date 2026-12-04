@@ -14,7 +14,7 @@ from pathlib import Path
 
 from telegram import InputFile, Update
 from telegram.constants import ChatAction, ParseMode
-from telegram.error import BadRequest, Forbidden
+from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, TypeHandler, filters)
 
@@ -22,7 +22,9 @@ from . import keyboards as kb
 from . import limits
 from .config import config
 from .db import Database
-from .engines import FORMATS, PACES, STYLE_BY_KEY, VOICES, Engines, RemoteDown, TooLong
+from .engines import (FORMATS, PACES, STYLE_BY_KEY, VOICES, Engines, RemoteDown, StreamUnsupported, TooLong,
+                      stream_remote)
+from .numbers import numbers_to_digits
 from .translit import SCRIPTS, to_script
 
 log = logging.getLogger(__name__)
@@ -268,39 +270,122 @@ async def on_audio(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await deny(update, reason)
         return
     allowed = await limits.stt_allowed_seconds(db(ctx), uid)
+    script = (await db(ctx).get_user(uid))["script"]
     notice = await queue_notice(msg, ctx)
+    live = LiveText(msg, script)  # matn bo'lak-bo'lak tayyor bo'lishi bilan xabar to'ldirib boriladi
     try:
         async with chat_action(msg.chat, ChatAction.TYPING):
             with tempfile.TemporaryDirectory() as tmp:
                 path = str(Path(tmp) / "in")
                 await (await media.get_file()).download_to_drive(path)
                 if config.stt_api_url:  # uzoqdagi STT — mahalliy navbatni (TTS) band qilmaydi
-                    text, seconds = await asyncio.to_thread(stt.transcribe, path, allowed)
+                    try:
+                        text, seconds = await live.run(stream_remote(path, allowed))
+                    except StreamUnsupported:  # eski STT server — natija bir yo'la keladi
+                        text, seconds = await asyncio.to_thread(stt.transcribe, path, allowed)
                 else:
                     text, seconds = await eng(ctx).run(stt.transcribe, path, allowed)
     except RemoteDown:
-        await msg.reply_text("⚠️ Ovozni tanish serveri hozir ishlamayapti. Birozdan so'ng qayta yuboring.")
+        await live.fail("⚠️ Ovozni tanish serveri hozir ishlamayapti. Birozdan so'ng qayta yuboring.")
         return
     except TooLong as e:  # Telegram uzunlikni aytmagan fayl — dekodlagandan keyin aniqlandi
+        await live.fail(None)
         await deny(update, await limits.stt_too_long(db(ctx), uid, e.seconds) or "📝 Audio juda uzun.")
         return
+    except Exception:
+        await live.fail("⚠️ Ovozni matnga aylantirishda xatolik yuz berdi. Qayta urinib ko'ring.")
+        raise
     finally:
         if notice:
             with contextlib.suppress(Exception):
                 await notice.delete()
+    text = numbers_to_digits(text)  # "ikki ming uchinchi yilda" → "2003-yilda"
     if not text:
-        await msg.reply_text("🤷 Hech narsa eshitilmadi.")
+        await live.fail("🤷 Hech narsa eshitilmadi.")
         return
     key = remember(ctx, text)  # asl (lotin) natija saqlanadi — boshqa alifboga o'girish uchun
-    script = (await db(ctx).get_user(update.effective_user.id))["script"]
     shown = to_script(text, script)
     if len(shown) <= TG_LIMIT:
-        await msg.reply_text(shown, reply_markup=kb.after_stt(key, long=False, script=script))
+        await live.finish(shown, kb.after_stt(key, long=False, script=script))
     else:
+        await live.fail(None)
         await msg.reply_document(InputFile(io.BytesIO(shown.encode()), filename="matn.txt"),
                                  caption=f"📝 {fmt_duration(seconds)} audio · {len(shown)} belgi\n\n{shown[:700]}…",
                                  reply_markup=kb.after_stt(key, long=True, script=script))
-    await db(ctx).add_usage(update.effective_user.id, "stt", chars=len(text), seconds=seconds)
+    await db(ctx).add_usage(uid, "stt", chars=len(text), seconds=seconds)
+
+
+class LiveText:
+    """Ovozdan olingan matnni bitta xabarda bo'lak-bo'lak ko'rsatadi (editMessageText bilan).
+
+    Telegram bitta xabarni tez-tez tahrirlashni cheklaydi, shuning uchun tahrirlar orasida kamida
+    EDIT_EVERY soniya o'tadi; shu orada kelgan bo'laklar keyingi tahrirga qo'shiladi."""
+
+    EDIT_EVERY = 1.5
+
+    def __init__(self, msg, script: str):
+        self.msg, self.script = msg, script
+        self.sent = None  # bot yuborgan xabar
+        self.parts: list[str] = []
+        self.last_edit = 0.0
+        self.last_text = ""
+
+    def _preview(self) -> str:
+        shown = to_script(numbers_to_digits(" ".join(self.parts)), self.script)
+        if len(shown) > TG_LIMIT - 20:
+            shown = "…" + shown[-(TG_LIMIT - 20):]
+        return f"{shown} ✍️"
+
+    async def _show(self, force: bool = False) -> None:
+        now = asyncio.get_running_loop().time()
+        if not force and now - self.last_edit < self.EDIT_EVERY:
+            return
+        text = self._preview()
+        if text == self.last_text:
+            return
+        try:
+            if self.sent is None:
+                self.sent = await self.msg.reply_text(text)
+            else:
+                await self.sent.edit_text(text)
+            self.last_text, self.last_edit = text, now
+        except RetryAfter as e:  # juda tez tahrirladik — keyingi bo'lakda yana urinamiz
+            self.last_edit = now + e.retry_after
+        except BadRequest:
+            pass
+
+    async def run(self, stream) -> tuple[str, float]:
+        async for kind, value in stream:
+            if kind == "segment" and value:
+                self.parts.append(value)
+                await self._show()
+            elif kind == "done":
+                return value
+        raise RemoteDown("oqim tugamadi")
+
+    async def finish(self, text: str, markup) -> None:
+        if self.sent is None:
+            await self.msg.reply_text(text, reply_markup=markup)
+            return
+        try:
+            await self.sent.edit_text(text, reply_markup=markup)
+        except RetryAfter as e:
+            await asyncio.sleep(e.retry_after + 0.5)
+            await self.sent.edit_text(text, reply_markup=markup)
+        except BadRequest as e:
+            if "not modified" not in str(e).lower():
+                await self.msg.reply_text(text, reply_markup=markup)
+
+    async def fail(self, text: str | None) -> None:
+        """Xatolik yoki boshqa ko'rinishdagi javob: oraliq xabarni o'chiradi (yoki xato matniga almashtiradi)."""
+        if self.sent is not None:
+            with contextlib.suppress(Exception):
+                if text:
+                    await self.sent.edit_text(text)
+                    return
+                await self.sent.delete()
+        if text:
+            await self.msg.reply_text(text)
 
 
 # ---------- inline tugmalar ----------

@@ -190,6 +190,53 @@ class STTEngine:
         return data["text"].strip(), float(data["seconds"])
 
 
+class StreamUnsupported(Exception):
+    """Uzoqdagi STT serverida /transcribe/stream yo'q (eski versiya)."""
+
+
+async def stream_remote(path: str, max_seconds: float | None):
+    """Audioni uzoqdagi STT'ga yuboradi va gaplarni tayyor bo'lishi bilan qaytaradi.
+
+    ("segment", matn) … ("done", (to'liq_matn, soniya)) ko'rinishidagi juftliklar beradi.
+    """
+    import json
+
+    import httpx
+
+    params = {"max_seconds": int(max_seconds)} if max_seconds is not None else {}
+    with open(path, "rb") as f:
+        body = f.read()
+    timeout = httpx.Timeout(connect=15, write=60, read=300, pool=15)
+    headers = {"Authorization": f"Bearer {config.stt_api_key}", "Content-Type": "application/octet-stream"}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream("POST", f"{config.stt_api_url}/transcribe/stream", content=body,
+                                     params=params, headers=headers) as r:
+                if r.status_code == 404:
+                    raise StreamUnsupported
+                if r.status_code == 413:
+                    data = json.loads(await r.aread() or b"{}")
+                    raise TooLong(float(data.get("seconds") or 0))
+                if r.status_code in (502, 503, 504, 520, 521, 522, 523, 524, 530):
+                    raise RemoteDown(f"HTTP {r.status_code}")
+                r.raise_for_status()
+                async for line in r.aiter_lines():
+                    if not line.strip():
+                        continue
+                    msg = json.loads(line)
+                    kind = msg.get("type")
+                    if kind == "segment":
+                        yield "segment", msg.get("text", "")
+                    elif kind == "done":
+                        yield "done", (msg.get("text", "").strip(), float(msg.get("seconds") or 0))
+                        return
+                    elif kind == "error":
+                        raise RuntimeError(f"STT xatosi: {msg.get('error')}")
+    except httpx.TransportError as e:
+        raise RemoteDown(str(e)) from e
+    raise RemoteDown("oqim to'liq kelmadi")
+
+
 class Engines:
     """Ikkala model va umumiy navbat."""
 
